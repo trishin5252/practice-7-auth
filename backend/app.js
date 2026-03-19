@@ -1,372 +1,425 @@
-const express = require('express');
-const { nanoid } = require('nanoid');
-const bcrypt = require('bcrypt');
-const jwt = require('jsonwebtoken');
-const cors = require('cors');
-const swaggerJsdoc = require('swagger-jsdoc');
-const swaggerUi = require('swagger-ui-express');
+const express = require("express");
+const bcrypt = require("bcrypt");
+const jwt = require("jsonwebtoken");
+const cors = require("cors");
+const multer = require("multer");
+const path = require("path");
+const fs = require("fs");
 
 const app = express();
-const port = 3000;
-
-const JWT_SECRET = "practice_8_secret_key_2025";
-const ACCESS_EXPIRES_IN = "1h";
-
-const swaggerOptions = {
-    definition: {
-        openapi: '3.0.0',
-        info: {
-            title: 'Online Store API with JWT Auth',
-            version: '1.0.0',
-            description: 'API с JWT аутентификацией и CRUD для товаров',
-        },
-        servers: [
-            {
-                url: `http://localhost:${port}`,
-                description: 'Локальный сервер',
-            },
-        ],
-        components: {
-            securitySchemes: {
-                bearerAuth: {
-                    type: 'http',
-                    scheme: 'bearer',
-                    bearerFormat: 'JWT',
-                },
-            },
-        },
-    },
-    apis: ['./app.js'],
-};
-
-const swaggerSpec = swaggerJsdoc(swaggerOptions);
-app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
-
 app.use(express.json());
-app.use(cors({
-    origin: '*',
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-}));
+app.use(cors());
+app.use("/uploads", express.static("uploads"));
 
-app.use((req, res, next) => {
-    res.on('finish', () => {
-        console.log(`[${new Date().toISOString()}][${req.method}] ${res.statusCode} ${req.path}`);
-        if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
-            console.log('Body:', req.body);
+const PORT = 3000;
+
+// ===== НАСТРОЙКА MULTER =====
+const storage = multer.diskStorage({
+    destination: (req, file, cb) => {
+        const uploadDir = "uploads/";
+        if (!fs.existsSync(uploadDir)) {
+            fs.mkdirSync(uploadDir);
         }
-    });
-    next();
+        cb(null, uploadDir);
+    },
+    filename: (req, file, cb) => {
+        cb(null, Date.now() + "-" + file.originalname);
+    },
 });
 
-let users = [];
-let products = [
-    { id: nanoid(6), title: 'Ноутбук ASUS', category: 'Электроника', description: 'Мощный ноутбук', price: 55000 },
-    { id: nanoid(6), title: 'Мышь Logitech', category: 'Аксессуары', description: 'Беспроводная мышь', price: 1500 },
-    { id: nanoid(6), title: 'Клавиатура Razer', category: 'Аксессуары', description: 'Механическая клавиатура', price: 8000 },
-    { id: nanoid(6), title: 'Монитор Samsung', category: 'Электроника', description: '27 дюймов, 4K', price: 25000 },
-    { id: nanoid(6), title: 'Наушники Sony', category: 'Аудио', description: 'Шумоподавление', price: 12000 },
-    { id: nanoid(6), title: 'Веб-камера Logitech', category: 'Аксессуары', description: 'Full HD 1080p', price: 4500 },
-    { id: nanoid(6), title: 'SSD диск 500GB', category: 'Комплектующие', description: 'Высокая скорость', price: 3500 },
-    { id: nanoid(6), title: 'Оперативная память 16GB', category: 'Комплектующие', description: 'DDR4 3200MHz', price: 5000 },
-    { id: nanoid(6), title: 'Блок питания 600W', category: 'Комплектующие', description: 'Сертификат 80+', price: 4000 },
-    { id: nanoid(6), title: 'Коврик для мыши', category: 'Аксессуары', description: 'Большой, с подсветкой', price: 1000 },
-];
+const upload = multer({
+    storage,
+    limits: { fileSize: 5 * 1024 * 1024 },
+    fileFilter: (req, file, cb) => {
+        const allowedTypes = /jpeg|jpg|png|gif|webp/;
+        const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
+        const mimetype = allowedTypes.test(file.mimetype);
+        if (extname && mimetype) {
+            cb(null, true);
+        } else {
+            cb(new Error("Только изображения"));
+        }
+    },
+});
 
-async function hashPassword(password) {
-    return bcrypt.hash(password, 10);
+// ===== СЕКРЕТЫ И НАСТРОЙКИ =====
+const ACCESS_SECRET = "access_secret";
+const REFRESH_SECRET = "refresh_secret";
+const ACCESS_EXPIRES_IN = "15m";
+const REFRESH_EXPIRES_IN = "7d";
+
+// ===== БАЗЫ ДАННЫХ =====
+const users = [];
+const products = [];
+const refreshTokens = new Set();
+
+// ===== ГЕНЕРАЦИЯ ID =====
+function generateProductId() {
+    return 'PROD-' + Math.random().toString(36).substr(2, 9).toUpperCase();
 }
 
-async function verifyPassword(password, passwordHash) {
-    return bcrypt.compare(password, passwordHash);
+// ===== ГЕНЕРАЦИЯ ТОКЕНОВ (с ролью!) =====
+function generateAccessToken(user) {
+    return jwt.sign(
+        { sub: user.id, username: user.username, role: user.role },
+        ACCESS_SECRET,
+        { expiresIn: ACCESS_EXPIRES_IN }
+    );
 }
 
-function findUserByEmail(email, res) {
-    const user = users.find(u => u.email === email);
-    if (!user) {
-        res.status(404).json({ error: "User not found" });
-        return null;
+function generateRefreshToken(user) {
+    return jwt.sign(
+        { sub: user.id, username: user.username, role: user.role },
+        REFRESH_SECRET,
+        { expiresIn: REFRESH_EXPIRES_IN }
+    );
+}
+
+// ===== MIDDLEWARE: Аутентификация =====
+function authenticateToken(req, res, next) {
+    const authHeader = req.headers['authorization'];
+    const token = authHeader && authHeader.split(' ')[1];
+
+    if (!token) {
+        return res.status(401).json({ error: "Access token is required" });
     }
-    return user;
-}
 
-function findProductOr404(id, res) {
-    const product = products.find(p => p.id === id);
-    if (!product) {
-        res.status(404).json({ error: "Product not found" });
-        return null;
-    }
-    return product;
-}
-
-function authMiddleware(req, res, next) {
-    const header = req.headers.authorization || "";
-    const [scheme, token] = header.split(" ");
-    
-    if (scheme !== "Bearer" || !token) {
-        return res.status(401).json({ error: "Missing or invalid Authorization header" });
-    }
-    
-    try {
-        const payload = jwt.verify(token, JWT_SECRET);
-        req.user = payload;
+    jwt.verify(token, ACCESS_SECRET, (err, user) => {
+        if (err) {
+            return res.status(403).json({ error: "Invalid or expired access token" });
+        }
+        req.user = user;
         next();
-    } catch (err) {
-        return res.status(401).json({ error: "Invalid or expired token" });
-    }
+    });
 }
 
-/**
- * @swagger
- * /api/auth/register:
- *   post:
- *     summary: Регистрация пользователя
- *     tags: [Auth]
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required: [email, password, first_name, last_name]
- *     responses:
- *       201:
- *         description: Пользователь создан
- */
-app.post("/api/auth/register", async (req, res) => {
-    const { email, password, first_name, last_name } = req.body;
-
-    if (!email || !password || !first_name || !last_name) {
-        return res.status(400).json({ error: "All fields are required" });
-    }
-
-    const existingUser = users.find(u => u.email === email);
-    if (existingUser) {
-        return res.status(400).json({ error: "User already exists" });
-    }
-
-    const newUser = {
-        id: nanoid(6),
-        email: email.trim(),
-        first_name: first_name.trim(),
-        last_name: last_name.trim(),
-        password: await hashPassword(password)
+// ===== MIDDLEWARE: Проверка роли =====
+function checkRole(allowedRoles) {
+    return (req, res, next) => {
+        if (!req.user || !allowedRoles.includes(req.user.role)) {
+            return res.status(403).json({ error: "Доступ запрещён. Недостаточно прав." });
+        }
+        next();
     };
+}
 
-    users.push(newUser);
-    const { password: _, ...userWithoutPassword } = newUser;
-    res.status(201).json(userWithoutPassword);
+// ===== ЭНДПОИНТЫ АВТОРИЗАЦИИ =====
+
+// Регистрация (Гость)
+app.post("/api/auth/register", async (req, res) => {
+    const { username, password, role } = req.body;
+
+    if (!username || !password) {
+        return res.status(400).json({ error: "username and password are required" });
+    }
+
+    const exists = users.some((u) => u.username === username);
+    if (exists) {
+        return res.status(409).json({ error: "username already exists" });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10);
+    const user = { 
+        id: String(users.length + 1), 
+        username, 
+        passwordHash, 
+        role: role || "user" // По умолчанию "user"
+    };
+    users.push(user);
+
+    const accessToken = generateAccessToken(user);
+    const refreshToken = generateRefreshToken(user);
+    refreshTokens.add(refreshToken);
+
+    res.status(201).json({ 
+        id: user.id, 
+        username: user.username, 
+        role: user.role,
+        accessToken, 
+        refreshToken 
+    });
 });
 
-/**
- * @swagger
- * /api/auth/login:
- *   post:
- *     summary: Вход (получение JWT токена)
- *     tags: [Auth]
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required: [email, password]
- *     responses:
- *       200:
- *         description: Успешный вход
- */
+// Вход (Гость)
 app.post("/api/auth/login", async (req, res) => {
-    const { email, password } = req.body;
+    const { username, password } = req.body;
 
-    if (!email || !password) {
-        return res.status(400).json({ error: "Email and password are required" });
+    if (!username || !password) {
+        return res.status(400).json({ error: "username and password are required" });
     }
 
-    const user = findUserByEmail(email, res);
-    if (!user) return;
+    const user = users.find((u) => u.username === username);
+    if (!user) {
+        return res.status(401).json({ error: "Invalid credentials" });
+    }
 
-    const isAuthenticated = await verifyPassword(password, user.password);
-    
-    if (isAuthenticated) {
-        const accessToken = jwt.sign(
-            { sub: user.id, email: user.email, first_name: user.first_name, last_name: user.last_name },
-            JWT_SECRET,
-            { expiresIn: ACCESS_EXPIRES_IN }
-        );
-        
-        const { password: _, ...userWithoutPassword } = user;
-        res.json({ login: true, accessToken, user: userWithoutPassword });
-    } else {
-        res.status(401).json({ login: false, error: "Invalid credentials" });
+    const isValid = await bcrypt.compare(password, user.passwordHash);
+    if (!isValid) {
+        return res.status(401).json({ error: "Invalid credentials" });
+    }
+
+    const accessToken = generateAccessToken(user);
+    const refreshToken = generateRefreshToken(user);
+    refreshTokens.add(refreshToken);
+
+    res.json({ 
+        id: user.id,
+        username: user.username,
+        role: user.role,
+        accessToken, 
+        refreshToken 
+    });
+});
+
+// Обновление токенов (Гость)
+app.post("/api/auth/refresh", (req, res) => {
+    const { refreshToken } = req.body;
+
+    if (!refreshToken) {
+        return res.status(400).json({ error: "refreshToken is required" });
+    }
+
+    if (!refreshTokens.has(refreshToken)) {
+        return res.status(401).json({ error: "Invalid refresh token" });
+    }
+
+    try {
+        const payload = jwt.verify(refreshToken, REFRESH_SECRET);
+        const user = users.find((u) => u.id === payload.sub);
+
+        if (!user) {
+            return res.status(401).json({ error: "User not found" });
+        }
+
+        refreshTokens.delete(refreshToken);
+        const newAccessToken = generateAccessToken(user);
+        const newRefreshToken = generateRefreshToken(user);
+        refreshTokens.add(newRefreshToken);
+
+        res.json({ 
+            id: user.id,
+            username: user.username,
+            role: user.role,
+            accessToken: newAccessToken, 
+            refreshToken: newRefreshToken 
+        });
+    } catch (err) {
+        return res.status(401).json({ error: "Invalid or expired refresh token" });
     }
 });
 
-/**
- * @swagger
- * /api/auth/me:
- *   get:
- *     summary: Текущий пользователь (защищено JWT)
- *     tags: [Auth]
- *     security:
- *       - bearerAuth: []
- *     responses:
- *       200:
- *         description: Данные пользователя
- */
-app.get("/api/auth/me", authMiddleware, (req, res) => {
-    const userId = req.user.sub;
-    const user = users.find(u => u.id === userId);
+// Текущий пользователь (Пользователь, Продавец, Админ)
+app.get("/api/auth/me", authenticateToken, (req, res) => {
+    const user = users.find((u) => u.id === req.user.sub);
     if (!user) {
         return res.status(404).json({ error: "User not found" });
     }
-    const { password: _, ...userWithoutPassword } = user;
-    res.json(userWithoutPassword);
+    res.json({ 
+        id: user.id, 
+        username: user.username, 
+        role: user.role 
+    });
 });
 
-/**
- * @swagger
- * /api/products:
- *   post:
- *     summary: Создать товар
- *     tags: [Products]
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required: [title, price]
- *     responses:
- *       201:
- *         description: Товар создан
- */
-app.post("/api/products", (req, res) => {
-    const { title, category, description, price } = req.body;
+// ===== ЭНДПОИНТЫ ПОЛЬЗОВАТЕЛЕЙ (Только Админ) =====
 
-    if (!title || price === undefined) {
-        return res.status(400).json({ error: "Title and price are required" });
+// Получить всех пользователей
+app.get("/api/users", authenticateToken, checkRole(["admin"]), (req, res) => {
+    const usersList = users.map(u => ({
+        id: u.id,
+        username: u.username,
+        role: u.role
+    }));
+    res.json(usersList);
+});
+
+// Получить пользователя по ID
+app.get("/api/users/:id", authenticateToken, checkRole(["admin"]), (req, res) => {
+    const user = users.find((u) => u.id === req.params.id);
+    if (!user) {
+        return res.status(404).json({ error: "User not found" });
+    }
+    res.json({
+        id: user.id,
+        username: user.username,
+        role: user.role
+    });
+});
+
+// Обновить пользователя
+app.put("/api/users/:id", authenticateToken, checkRole(["admin"]), (req, res) => {
+    const user = users.find((u) => u.id === req.params.id);
+    if (!user) {
+        return res.status(404).json({ error: "User not found" });
     }
 
-    const newProduct = {
-        id: nanoid(6),
-        title: title.trim(),
-        category: category || 'Без категории',
-        description: description || '',
-        price: Number(price)
-    };
+    const { username, role } = req.body;
+    if (username) user.username = username;
+    if (role) user.role = role;
 
-    products.push(newProduct);
-    res.status(201).json(newProduct);
+    res.json({
+        id: user.id,
+        username: user.username,
+        role: user.role
+    });
 });
 
-/**
- * @swagger
- * /api/products:
- *   get:
- *     summary: Список товаров
- *     tags: [Products]
- *     responses:
- *       200:
- *         description: Список товаров
- */
-app.get("/api/products", (req, res) => {
-    res.json(products);
-});
-
-/**
- * @swagger
- * /api/products/{id}:
- *   get:
- *     summary: Товар по ID (защищено JWT)
- *     tags: [Products]
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *     responses:
- *       200:
- *         description: Товар найден
- */
-app.get("/api/products/:id", authMiddleware, (req, res) => {
-    const product = findProductOr404(req.params.id, res);
-    if (!product) return;
-    res.json(product);
-});
-
-/**
- * @swagger
- * /api/products/{id}:
- *   put:
- *     summary: Обновить товар (защищено JWT)
- *     tags: [Products]
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *     responses:
- *       200:
- *         description: Товар обновлен
- */
-app.put("/api/products/:id", authMiddleware, (req, res) => {
-    const product = findProductOr404(req.params.id, res);
-    if (!product) return;
-
-    const { title, category, description, price } = req.body;
-    product.title = title ? title.trim() : product.title;
-    product.category = category || product.category;
-    product.description = description || product.description;
-    product.price = price !== undefined ? Number(price) : product.price;
-    res.json(product);
-});
-
-/**
- * @swagger
- * /api/products/{id}:
- *   delete:
- *     summary: Удалить товар (защищено JWT)
- *     tags: [Products]
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *     responses:
- *       204:
- *         description: Товар удален
- */
-app.delete("/api/products/:id", authMiddleware, (req, res) => {
-    const exists = products.some(p => p.id === req.params.id);
-    if (!exists) {
-        return res.status(404).json({ error: "Product not found" });
+// Удалить/Заблокировать пользователя
+app.delete("/api/users/:id", authenticateToken, checkRole(["admin"]), (req, res) => {
+    const index = users.findIndex((u) => u.id === req.params.id);
+    if (index === -1) {
+        return res.status(404).json({ error: "User not found" });
     }
-    products = products.filter(p => p.id !== req.params.id);
+
+    users.splice(index, 1);
     res.status(204).send();
 });
 
-app.use((req, res) => res.status(404).json({ error: "Not found" }));
-app.use((err, req, res, next) => {
-    console.error("Error:", err);
-    res.status(500).json({ error: "Internal server error" });
+// ===== ЭНДПОИНТЫ ТОВАРОВ =====
+
+// Получить все товары (Пользователь, Продавец, Админ)
+app.get("/api/products", authenticateToken, (req, res) => {
+    res.json(products);
 });
 
-app.listen(port, () => {
-    console.log(`Server running on http://localhost:${port}`);
-    console.log(`Swagger UI: http://localhost:${port}/api-docs`);
+// Получить товар по ID (Пользователь, Продавец, Админ)
+app.get("/api/products/:id", authenticateToken, (req, res) => {
+    const product = products.find((p) => p.id === req.params.id);
+    if (!product) {
+        return res.status(404).json({ error: "Product not found" });
+    }
+    res.json(product);
+});
+
+// Поиск товара по ID (Пользователь, Продавец, Админ)
+app.get("/api/products/search/:id", authenticateToken, (req, res) => {
+    const product = products.find((p) => p.id === req.params.id);
+    if (!product) {
+        return res.status(404).json({ error: "Товар не найден" });
+    }
+    res.json(product);
+});
+
+// Создать товар (Продавец, Админ)
+app.post("/api/products", authenticateToken, checkRole(["seller", "admin"]), upload.single("image"), (req, res) => {
+    const { name, price, description } = req.body;
+
+    if (!name || !price) {
+        return res.status(400).json({ error: "name and price are required" });
+    }
+
+    const product = {
+        id: generateProductId(),
+        name,
+        price,
+        description: description || "",
+        image: req.file ? `/uploads/${req.file.filename}` : null,
+    };
+
+    products.push(product);
+    res.status(201).json(product);
+});
+
+// Генерация тестовых товаров (Продавец, Админ)
+app.post("/api/products/generate", authenticateToken, checkRole(["seller", "admin"]), (req, res) => {
+    const { count = 10 } = req.body;
+
+    const productNames = [
+        "Смартфон", "Ноутбук", "Планшет", "Наушники", "Часы",
+        "Камера", "Монитор", "Клавиатура", "Мышь", "Колонки"
+    ];
+
+    const descriptions = [
+        "Высокое качество",
+        "Отличная цена",
+        "Популярная модель",
+        "Новинка сезона",
+        "Хит продаж"
+    ];
+
+    const generatedProducts = [];
+
+    for (let i = 0; i < count; i++) {
+        const product = {
+            id: generateProductId(),
+            name: `${productNames[Math.floor(Math.random() * productNames.length)]} ${Math.floor(Math.random() * 100)}`,
+            price: (Math.random() * 10000 + 100).toFixed(2),
+            description: descriptions[Math.floor(Math.random() * descriptions.length)],
+            image: null,
+        };
+        products.push(product);
+        generatedProducts.push(product);
+    }
+
+    console.log(`✅ Сгенерировано ${count} тестовых товаров`);
+    res.status(201).json({
+        message: `Сгенерировано ${count} товаров`,
+        products: generatedProducts,
+    });
+});
+
+// Обновить товар (Продавец, Админ)
+app.put("/api/products/:id", authenticateToken, checkRole(["seller", "admin"]), upload.single("image"), (req, res) => {
+    const product = products.find((p) => p.id === req.params.id);
+    if (!product) {
+        return res.status(404).json({ error: "Product not found" });
+    }
+
+    const { name, price, description, deleteImage } = req.body;
+    
+    if (name) product.name = name;
+    if (price) product.price = price;
+    if (description !== undefined) product.description = description;
+    
+    if (req.file) {
+        if (product.image) {
+            const oldPath = path.join(__dirname, product.image);
+            if (fs.existsSync(oldPath)) {
+                fs.unlinkSync(oldPath);
+            }
+        }
+        product.image = `/uploads/${req.file.filename}`;
+    }
+    
+    if (deleteImage === "true") {
+        if (product.image) {
+            const oldPath = path.join(__dirname, product.image);
+            if (fs.existsSync(oldPath)) {
+                fs.unlinkSync(oldPath);
+            }
+        }
+        product.image = null;
+    }
+
+    res.json(product);
+});
+
+// Удалить товар (Только Админ)
+app.delete("/api/products/:id", authenticateToken, checkRole(["admin"]), (req, res) => {
+    const index = products.findIndex((p) => p.id === req.params.id);
+    if (index === -1) {
+        return res.status(404).json({ error: "Product not found" });
+    }
+
+    if (products[index].image) {
+        const imagePath = path.join(__dirname, products[index].image);
+        if (fs.existsSync(imagePath)) {
+            fs.unlinkSync(imagePath);
+        }
+    }
+
+    products.splice(index, 1);
+    res.status(204).send();
+});
+
+// ===== ЗАПУСК =====
+app.listen(PORT, () => {
+    console.log(`\n===== СЕРВЕР ЗАПУЩЕН =====`);
+    console.log(`URL: http://localhost:${PORT}`);
+    console.log(`\n===== РОЛИ И ДОСТУП =====`);
+    console.log(`  Гость      - Регистрация, Вход`);
+    console.log(`  User       - Просмотр товаров`);
+    console.log(`  Seller     - + Создание/Редактирование товаров`);
+    console.log(`  Admin      - + Удаление товаров, Управление пользователями`);
+    console.log(`\n`);
 });
