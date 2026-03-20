@@ -3,12 +3,21 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 
 const Navbar = () => {
-    const { user, logout } = useAuth();
+    const { user, logout, isAdmin, isSeller } = useAuth();
     const navigate = useNavigate();
 
     const handleLogout = () => {
         logout();
         navigate('/login');
+    };
+
+    const getRoleBadge = (role) => {
+        switch(role) {
+            case 'admin': return '👑 Админ';
+            case 'seller': return '🏪 Продавец';
+            case 'user': return '👤 Пользователь';
+            default: return '';
+        }
     };
 
     return (
@@ -17,7 +26,17 @@ const Navbar = () => {
             <div style={styles.links}>
                 {user ? (
                     <>
+                        {/* ✅ Отображаем роль */}
+                        <span style={styles.roleBadge}>{getRoleBadge(user.role)}</span>
                         <span style={styles.username}>👤 {user.username}</span>
+                        
+                        {/* ✅ Кнопка управления пользователями (только админ) */}
+                        {isAdmin && (
+                            <Link to="/admin/users" style={styles.adminLink}>
+                                👥 Пользователи
+                            </Link>
+                        )}
+                        
                         <button onClick={handleLogout} style={styles.button}>
                             Выйти
                         </button>
@@ -42,21 +61,22 @@ const styles = {
         backgroundColor: '#333',
         color: 'white',
     },
-    logo: {
-        fontSize: '20px',
-        fontWeight: 'bold',
+    logo: { fontSize: '20px', fontWeight: 'bold' },
+    links: { display: 'flex', gap: '15px', alignItems: 'center' },
+    link: { color: 'white', textDecoration: 'none' },
+    username: { marginRight: '10px' },
+    roleBadge: {
+        backgroundColor: '#4CAF50',
+        padding: '4px 10px',
+        borderRadius: '4px',
+        fontSize: '12px',
+        marginRight: '10px',
     },
-    links: {
-        display: 'flex',
-        gap: '20px',
-        alignItems: 'center',
-    },
-    link: {
-        color: 'white',
+    adminLink: {
+        color: '#ffcc00',
         textDecoration: 'none',
-    },
-    username: {
-        marginRight: '15px',
+        marginRight: '10px',
+        fontWeight: 'bold',
     },
     button: {
         padding: '8px 16px',

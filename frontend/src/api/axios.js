@@ -9,7 +9,7 @@ const api = axios.create({
     },
 });
 
-// ===== INTERCEPTOR 1: Добавляем access-токен к каждому запросу =====
+// ===== INTERCEPTOR 1: Добавляем access-токен =====
 api.interceptors.request.use(
     (config) => {
         const accessToken = localStorage.getItem('accessToken');
@@ -21,19 +21,17 @@ api.interceptors.request.use(
     (error) => Promise.reject(error)
 );
 
-// ===== INTERCEPTOR 2: Автоматическое обновление токенов при 401 =====
+// ===== INTERCEPTOR 2: Авто-обновление при 401 =====
 api.interceptors.response.use(
     (response) => response,
     async (error) => {
         const originalRequest = error.config;
 
-        // Если ошибка 401 и запрос ещё не повторялся
         if (error.response?.status === 401 && !originalRequest._retry) {
             originalRequest._retry = true;
 
             const refreshToken = localStorage.getItem('refreshToken');
             
-            // Если нет refresh-токена — выходим
             if (!refreshToken) {
                 localStorage.removeItem('accessToken');
                 localStorage.removeItem('refreshToken');
@@ -42,22 +40,18 @@ api.interceptors.response.use(
             }
 
             try {
-                // Пробуем обновить токены
                 const response = await axios.post(`${API_URL}/api/auth/refresh`, {
                     refreshToken,
                 });
 
                 const { accessToken, refreshToken: newRefreshToken } = response.data;
 
-                // Сохраняем новые токены
                 localStorage.setItem('accessToken', accessToken);
                 localStorage.setItem('refreshToken', newRefreshToken);
 
-                // Повторяем исходный запрос с новым токеном
                 originalRequest.headers.Authorization = `Bearer ${accessToken}`;
                 return api(originalRequest);
             } catch (refreshError) {
-                // Ошибка обновления — выходим
                 localStorage.removeItem('accessToken');
                 localStorage.removeItem('refreshToken');
                 window.location.href = '/login';

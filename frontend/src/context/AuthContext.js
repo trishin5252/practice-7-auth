@@ -13,7 +13,9 @@ export const AuthProvider = ({ children }) => {
             if (token) {
                 try {
                     const response = await api.get('/api/auth/me');
-                    setUser(response.data);
+                    if (response.data.role) {
+                        setUser(response.data);
+                    }
                 } catch (error) {
                     localStorage.removeItem('accessToken');
                     localStorage.removeItem('refreshToken');
@@ -27,13 +29,12 @@ export const AuthProvider = ({ children }) => {
 
     const login = async (username, password) => {
         const response = await api.post('/api/auth/login', { username, password });
-        const { accessToken, refreshToken, role } = response.data;
+        const { accessToken, refreshToken, id, username: userName, role } = response.data;
         
         localStorage.setItem('accessToken', accessToken);
         localStorage.setItem('refreshToken', refreshToken);
         
-        const userResponse = await api.get('/api/auth/me');
-        setUser(userResponse.data);
+        setUser({ id, username: userName, role });
         
         return response.data;
     };
@@ -44,13 +45,12 @@ export const AuthProvider = ({ children }) => {
             password, 
             role 
         });
-        const { accessToken, refreshToken } = response.data;
+        const { accessToken, refreshToken, id, username: userName, role: userRole } = response.data;
         
         localStorage.setItem('accessToken', accessToken);
         localStorage.setItem('refreshToken', refreshToken);
         
-        const userResponse = await api.get('/api/auth/me');
-        setUser(userResponse.data);
+        setUser({ id, username: userName, role: userRole });
         
         return response.data;
     };

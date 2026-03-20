@@ -15,10 +15,14 @@ const Register = () => {
         e.preventDefault();
         setError('');
 
+        console.log('📝 Регистрация:', { username, role }); // 🔍 Лог для отладки
+
         try {
             await register(username, password, role);
-            navigate('/dashboard');
+            console.log('✅ Успешная регистрация');
+            navigate('/products');
         } catch (err) {
+            console.error('❌ Ошибка регистрации:', err);
             setError('Ошибка регистрации. Возможно, username уже существует.');
         }
     };

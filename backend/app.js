@@ -61,7 +61,11 @@ function generateProductId() {
 // ===== ГЕНЕРАЦИЯ ТОКЕНОВ (с ролью!) =====
 function generateAccessToken(user) {
     return jwt.sign(
-        { sub: user.id, username: user.username, role: user.role },
+        { 
+            sub: user.id, 
+            username: user.username, 
+            role: user.role 
+        },
         ACCESS_SECRET,
         { expiresIn: ACCESS_EXPIRES_IN }
     );
@@ -69,7 +73,11 @@ function generateAccessToken(user) {
 
 function generateRefreshToken(user) {
     return jwt.sign(
-        { sub: user.id, username: user.username, role: user.role },
+        { 
+            sub: user.id, 
+            username: user.username, 
+            role: user.role 
+        },
         REFRESH_SECRET,
         { expiresIn: REFRESH_EXPIRES_IN }
     );
@@ -123,7 +131,7 @@ app.post("/api/auth/register", async (req, res) => {
         id: String(users.length + 1), 
         username, 
         passwordHash, 
-        role: role || "user" // По умолчанию "user"
+        role: role || "user"
     };
     users.push(user);
 
@@ -208,7 +216,7 @@ app.post("/api/auth/refresh", (req, res) => {
     }
 });
 
-// Текущий пользователь (Пользователь, Продавец, Админ)
+// Текущий пользователь (Все аутентифицированные)
 app.get("/api/auth/me", authenticateToken, (req, res) => {
     const user = users.find((u) => u.id === req.user.sub);
     if (!user) {
@@ -277,12 +285,12 @@ app.delete("/api/users/:id", authenticateToken, checkRole(["admin"]), (req, res)
 
 // ===== ЭНДПОИНТЫ ТОВАРОВ =====
 
-// Получить все товары (Пользователь, Продавец, Админ)
+// Получить все товары (Все аутентифицированные)
 app.get("/api/products", authenticateToken, (req, res) => {
     res.json(products);
 });
 
-// Получить товар по ID (Пользователь, Продавец, Админ)
+// Получить товар по ID (Все аутентифицированные)
 app.get("/api/products/:id", authenticateToken, (req, res) => {
     const product = products.find((p) => p.id === req.params.id);
     if (!product) {
@@ -291,7 +299,7 @@ app.get("/api/products/:id", authenticateToken, (req, res) => {
     res.json(product);
 });
 
-// Поиск товара по ID (Пользователь, Продавец, Админ)
+// Поиск товара по ID (Все аутентифицированные)
 app.get("/api/products/search/:id", authenticateToken, (req, res) => {
     const product = products.find((p) => p.id === req.params.id);
     if (!product) {
@@ -300,7 +308,7 @@ app.get("/api/products/search/:id", authenticateToken, (req, res) => {
     res.json(product);
 });
 
-// Создать товар (Продавец, Админ)
+// Создать товар (Продавец И Админ)
 app.post("/api/products", authenticateToken, checkRole(["seller", "admin"]), upload.single("image"), (req, res) => {
     const { name, price, description } = req.body;
 
@@ -320,7 +328,7 @@ app.post("/api/products", authenticateToken, checkRole(["seller", "admin"]), upl
     res.status(201).json(product);
 });
 
-// Генерация тестовых товаров (Продавец, Админ)
+// Генерация тестовых товаров (Продавец И Админ)
 app.post("/api/products/generate", authenticateToken, checkRole(["seller", "admin"]), (req, res) => {
     const { count = 10 } = req.body;
 
@@ -358,7 +366,7 @@ app.post("/api/products/generate", authenticateToken, checkRole(["seller", "admi
     });
 });
 
-// Обновить товар (Продавец, Админ)
+// Обновить товар (Продавец И Админ)
 app.put("/api/products/:id", authenticateToken, checkRole(["seller", "admin"]), upload.single("image"), (req, res) => {
     const product = products.find((p) => p.id === req.params.id);
     if (!product) {
@@ -394,7 +402,7 @@ app.put("/api/products/:id", authenticateToken, checkRole(["seller", "admin"]), 
     res.json(product);
 });
 
-// Удалить товар (Только Админ)
+// Удалить товар (ТОЛЬКО АДМИН) ⚠️
 app.delete("/api/products/:id", authenticateToken, checkRole(["admin"]), (req, res) => {
     const index = products.findIndex((p) => p.id === req.params.id);
     if (index === -1) {
@@ -419,7 +427,7 @@ app.listen(PORT, () => {
     console.log(`\n===== РОЛИ И ДОСТУП =====`);
     console.log(`  Гость      - Регистрация, Вход`);
     console.log(`  User       - Просмотр товаров`);
-    console.log(`  Seller     - + Создание/Редактирование товаров`);
-    console.log(`  Admin      - + Удаление товаров, Управление пользователями`);
+    console.log(`  Seller     - Создание/Редактирование товаров`);
+    console.log(`  Admin      - Удаление товаров + Управление пользователями`);
     console.log(`\n`);
 });
